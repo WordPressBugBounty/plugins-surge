@@ -17,6 +17,41 @@ if ( defined( 'DOING_CRON' ) && DOING_CRON ) {
 include_once( __DIR__ . '/common.php' );
 
 /**
+ * Whether a fatal error occurred during this request.
+ *
+ * The result is sticky: once a fatal error has been seen, later errors
+ * (which replace the one returned by error_get_last) do not reset it.
+ *
+ * @return bool True if a fatal error occurred.
+ */
+function fatal() {
+	static $fatal = false;
+
+	if ( $fatal ) {
+		return true;
+	}
+
+	$error = error_get_last();
+	$types = [
+		E_ERROR,
+		E_PARSE,
+		E_CORE_ERROR,
+		E_COMPILE_ERROR,
+		E_USER_ERROR,
+		E_RECOVERABLE_ERROR,
+	];
+
+	if ( isset( $error['type'] ) && in_array( $error['type'], $types, true ) ) {
+		$fatal = true;
+	}
+
+	return $fatal;
+}
+
+// Record a fatal error before other shutdown functions can overwrite it.
+register_shutdown_function( __NAMESPACE__ . '\fatal' );
+
+/**
  * The main output buffer callback.
  *
  * @param string $contents The buffer contents.
@@ -51,7 +86,12 @@ $ob_callback = function( $contents ) {
 		}
 
 		if ( strtolower( $name ) == 'cache-control' ) {
-			if ( stripos( $value, 'no-cache' ) !== false || stripos( $value, 'max-age=0' ) !== false ) {
+			if (
+				stripos( $value, 'no-cache' ) !== false ||
+				stripos( $value, 'no-store' ) !== false ||
+				stripos( $value, 'private' ) !== false ||
+				stripos( $value, 'max-age=0' ) !== false
+			) {
 				$skip = true;
 				break;
 			}
@@ -66,11 +106,23 @@ $ob_callback = function( $contents ) {
 		$skip = true;
 	}
 
+	if ( isset( $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ) ) {
+		$skip = true;
+	}
+
+	if ( ! empty( $_SERVER['CONTENT_LENGTH'] ) || isset( $_SERVER['HTTP_TRANSFER_ENCODING'] ) ) {
+		$skip = true;
+	}
+
 	if ( ! in_array( http_response_code(), [ 200, 301, 302, 404 ] ) ) {
 		$skip = true;
 	}
 
 	if ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) {
+		$skip = true;
+	}
+
+	if ( fatal() ) {
 		$skip = true;
 	}
 
@@ -92,7 +144,7 @@ $ob_callback = function( $contents ) {
 	];
 
 	$meta_json = json_encode( $meta );
-	$cache_key = md5( json_encode( $key ) );
+	$cache_key = md5( serialize( $key ) );
 	$level = substr( $cache_key, -2 );
 
 	if ( ! wp_mkdir_p( CACHE_DIR . "/{$level}/" ) ) {
